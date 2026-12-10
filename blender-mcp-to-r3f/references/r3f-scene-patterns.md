@@ -52,6 +52,15 @@ gltf.scene.traverse((child) => {
     child.castShadow = false;
     child.receiveShadow = false;
   } else {
+    const mats = Array.isArray(child.material) ? child.material : [child.material];
+    mats.forEach((m) => {
+      if (m instanceof THREE.MeshStandardMaterial && (m.alphaTest > 0 || m.transparent)) {
+        // Preserve foliage/decal alpha cutouts without depth-sorting artifacts
+        m.alphaTest = 0.4;
+        m.side = THREE.DoubleSide;
+        m.transparent = false;
+      }
+    });
     child.castShadow = true;
     child.receiveShadow = true;
   }
@@ -86,6 +95,8 @@ gltf.scene.traverse((child) => {
 ```
 
 ## 4. GSAP Camera Preset Transitions + OrbitControls
+
+> **Note**: When computing `lookAt` quaternions for camera transitions, always use `new THREE.PerspectiveCamera()` (never `new THREE.Object3D()`, whose `lookAt` faces `+Z`, 180° reversed for cameras).
 
 ```tsx
 useEffect(() => {

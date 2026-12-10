@@ -192,7 +192,12 @@ def bake_atlas_group(atlas_name, obj_names, tex_dir, res=2048):
         obj.data.uv_layers["UVMap_Bake"].active_render = True
 ```
 
-## 3. Draco `.glb` Export & Binary JSON Audit
+## 3. Proxy-Quad Baking (>20 Objects) & Poly Haven Cleanup
+
+- **Large scenes (>20 objects per atlas)**: Bake remaining procedural surface materials onto a single temporary `2m × 2m` proxy quad (`~1.5s/material`) and assign the resulting baked PBR/ORM textures to the target materials, avoiding 3m0s MCP timeouts on 100+ objects.
+- **Poly Haven materials**: Strip any procedural/displacement nodes (`TEX_NOISE`, `DISPLACEMENT`) before glTF export, and preserve `Alpha` cutouts with `mat.blend_method = 'CLIP'`.
+
+## 4. Draco `.glb` Export & Binary JSON Audit
 
 ```python
 import bpy, json, os, struct
@@ -216,4 +221,51 @@ with open(glb_path, "rb") as f:
 
 print("Size MB:", os.path.getsize(glb_path) / (1024 * 1024))
 print("Extensions:", gltf_json.get("extensionsUsed", []))
+```
+
+## 4. Placement, Forward-Axis & World-AABB Overlap Audit
+
+Run before baking/export to verify every chair/sofa faces its intended target and no furniture or props clip into each other (`> 2 cm`):
+
+```python
+import bpy
+from mathutils import Vector
+
+def world_bbox(obj):
+    pts = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+    return (
+        min(p.x for p in pts), max(p.x for p in pts),
+        min(p.y for p in pts), max(p.y for p in pts),
+        min(p.z for p in pts), max(p.z for p in pts),
+    )
+
+def inspect_chair_forward(obj_name):
+    obj = bpy.data.objects.get(obj_name)
+    if not obj or obj.type != 'MESH':
+        return
+    vs = obj.data.vertices
+    back = [v.co for v in vs if v.co.z > 0.65]
+    seat = [v.co for v in vs if 0.35 < v.co.z < 0.55]
+    if back and seat:
+        bx, by = sum(v.x for v in back)/len(back), sum(v.y for v in back)/len(back)
+        sx, sy = sum(v.x for v in seat)/len(seat), sum(v.y for v in seat)/len(seat)
+        print(f"{obj_name} local forward ~= ({sx - bx:.3f}, {sy - by:.3f})")
+
+def assert_zero_overlaps(obj_names, exempt_pairs=None, tol=0.02):
+    exempt_pairs = exempt_pairs or set()
+    bbs = {n: world_bbox(bpy.data.objects[n]) for n in obj_names if n in bpy.data.objects}
+    overlaps = []
+    keys = list(bbs.keys())
+    for i in range(len(keys)):
+        for j in range(i + 1, len(keys)):
+            a, b = keys[i], keys[j]
+            if frozenset((a, b)) in exempt_pairs:
+                continue
+            ba, bb = bbs[a], bbs[b]
+            ox = min(ba[1], bb[1]) - max(ba[0], bb[0])
+            oy = min(ba[3], bb[3]) - max(ba[2], bb[2])
+            oz = min(ba[5], bb[5]) - max(ba[4], bb[4])
+            if ox > tol and oy > tol and oz > tol:
+                overlaps.append((a, b, round(ox, 3), round(oy, 3), round(oz, 3)))
+    assert not overlaps, f"Unintended world-AABB overlaps (>{tol}m): {overlaps}"
 ```
